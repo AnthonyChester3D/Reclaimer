@@ -1,0 +1,24 @@
+# Reclaimer on a Linux server with an NVIDIA card.
+# Needs the NVIDIA driver and the NVIDIA Container Toolkit on the host. Then: docker compose up -d
+# and open http://<server>:36597
+services:
+  reclaimer:
+    image: ghcr.io/anthonychester3d/reclaimer:latest
+    container_name: reclaimer
+    restart: unless-stopped
+    ports:
+      - "36597:36597"
+    environment:
+      - RECLAIMER_PASSWORD=change-me        # asked for when you open the page; remove to allow home-network addresses without one
+      - TZ=Etc/UTC                          # your time zone, e.g. America/Los_Angeles (for the encoding window)
+    # user: "1000:1000"                     # run as the user that owns your media files (id -u / id -g)
+    volumes:
+      - ./config:/config                    # settings, logs and caches
+      - /path/to/media:/media               # your media; add each library under /media in Reclaimer's Settings
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu, video, compute, utility]

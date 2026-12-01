@@ -24,12 +24,16 @@ if os.name == "nt":   # no console windows flashing up for every ffmpeg/ffprobe 
 HERE = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 ASSETS = Path(getattr(sys, "_MEIPASS", HERE))          # index.html lives here (inside the exe when frozen)
 os.environ["PATH"] = str(HERE) + os.pathsep + os.environ.get("PATH", "")
-PREVIEW_DIR = HERE / "previews"
-CONFIG_PATH, CACHE_PATH = HERE / "reclaimer.json", HERE / "reclaimer_cache.json"
-GENRES_PATH = HERE / "reclaimer_genres.json"
-GUESS_PATH = HERE / "reclaimer_guesses.json"   # online/offline genre guesses for shows setup couldn't place
-ARR_PATH, TRANSCODES_PATH = HERE / "reclaimer_arr.json", HERE / "reclaimer_transcodes.json"   # show/movie folder -> {"nfo": [...], "plex": [...]}
-STATE_PATH, LOG_PATH = HERE / "reclaimer_state.json", HERE / "reclaimer_log.csv"
+# Settings, logs and caches live next to the program, or in RECLAIMER_DATA (the Docker image uses /config).
+DATA = Path(os.environ.get("RECLAIMER_DATA") or HERE)
+DATA.mkdir(parents=True, exist_ok=True)
+DOCKER = os.environ.get("RECLAIMER_DOCKER") == "1"
+PREVIEW_DIR = DATA / "previews"
+CONFIG_PATH, CACHE_PATH = DATA / "reclaimer.json", DATA / "reclaimer_cache.json"
+GENRES_PATH = DATA / "reclaimer_genres.json"
+GUESS_PATH = DATA / "reclaimer_guesses.json"   # online/offline genre guesses for shows setup couldn't place
+ARR_PATH, TRANSCODES_PATH = DATA / "reclaimer_arr.json", DATA / "reclaimer_transcodes.json"   # show/movie folder -> {"nfo": [...], "plex": [...]}
+STATE_PATH, LOG_PATH = DATA / "reclaimer_state.json", DATA / "reclaimer_log.csv"
 CACHE_VERSION = 3
 TMP_PREFIX, MARK_TAG = ".reclaimer-tmp-", "RECLAIMER"
 TIERS = [480, 576, 720, 1080, 1440, 2160]
@@ -1896,12 +1900,38 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def allowed(self):
+        """Only matters when the page is open to the network (Docker / RECLAIMER_LISTEN)."""
+        if LISTEN_HOST in ("127.0.0.1", "localhost", "::1"):
+            return True
+        if PASSWORD:
+            import hmac
+            auth = self.headers.get("Authorization", "")
+            if auth.startswith("Basic "):
+                try:
+                    pw = base64.b64decode(auth[6:]).decode("utf-8", "replace").partition(":")[2]
+                except Exception:
+                    pw = ""
+                if hmac.compare_digest(pw.encode(), PASSWORD.encode()):
+                    return True
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="Reclaimer", charset="UTF-8"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return False
+        if _private(self.client_address[0]):
+            return True
+        self.send_error(403, "Reclaimer only answers your home network. Set RECLAIMER_PASSWORD to allow other addresses.")
+        return False
+
     def do_GET(self):
+        if self.path != "/api/ping" and not self.allowed():
+            return
         path, _, query = self.path.partition("?")
         q = dict(kv.split("=", 1) for kv in query.split("&") if "=" in kv)
         if path == "/":
             if MISSING:
-                page = SETUP_HTML.replace("__MISSING__", " and ".join(MISSING)).replace("__HERE__", str(HERE))
+                page = SETUP_HTML.replace("__MISSING__", " and ".join(MISSING)).replace("__HERE__", str(DATA))
                 return self.send(page.encode(), ctype="text/html; charset=utf-8")
             return self.send((ASSETS / "index.html").read_bytes(), ctype="text/html; charset=utf-8")
         if path == "/favicon.svg":
@@ -1921,7 +1951,7 @@ class Handler(BaseHTTPRequestHandler):
                                   "encoders": [{"id": e, "name": n, "ok": e in WORKING_ENCODERS} for e, n in ENCODERS],
                                   "codecs": [{"id": c, "name": n, "ok": (vendor(), c) in WORKING or (c != "av1" and not WORKING)} for c, n in CODECS.items()],
                                   "av1Encoders": sorted({v for v, c in WORKING if c == "av1"}), "outCodec": out_codec(),
-                                  "encoderNote": ENCODER_NOTE["text"], "appVersion": APP_VERSION, "update": UPDATE, "frozen": bool(getattr(sys, "frozen", False)), "defaultPresets": list(DEFAULT_PRESETS), "defaultPresetValues": DEFAULT_PRESETS,
+                                  "encoderNote": ENCODER_NOTE["text"], "appVersion": APP_VERSION, "update": UPDATE, "frozen": bool(getattr(sys, "frozen", False)), "docker": DOCKER, "defaultPresets": list(DEFAULT_PRESETS), "defaultPresetValues": DEFAULT_PRESETS,
                                   "presetDescs": PRESET_DESCRIPTIONS})
         if path == "/api/recommend":
             with LOCK:
@@ -1929,6 +1959,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send({"error": "not found"}, 404)
 
     def do_POST(self):
+        if not self.allowed():
+            return
+        if self.path == "/api/quit" and not _private(self.client_address[0]):
+            return self.send({"error": "not allowed"}, 403)
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or b"{}") or b"{}")
         if self.path == "/api/quit":             # answered without the lock so a busy copy still responds
             if QUEUE["current"] or VERIFY["running"]:
@@ -1956,6 +1990,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/config":
             AUTO.clear()
             changed = [k for k in b if k in CFG and CFG.get(k) != b[k]]
+            if "encoder" in changed:
+                ACTIVE["encoder"] = ""
             for k in ("libraries", "presets", "overrides", "encoder", "originals", "min_savings_percent", "show_rule", "tonemap",
                       "hwaccel_decode", "plex_url", "plex_token", "plex_rules", "plex_refresh", "jellyfin_url", "jellyfin_key",
                       "emby_url", "emby_key", "kodi_url", "kodi_user", "kodi_password", "burn_subs_lang",
@@ -2142,8 +2178,10 @@ WORKING = set()                                   # (vendor, codec) pairs that p
 WORKING_ENCODERS = []                             # encoder ids (vendors) that can at least do HEVC or H.264
 ENCODER_NOTE = {"text": ""}
 
+ACTIVE = {"encoder": ""}                          # stand-in when the chosen encoder doesn't work right now (not saved)
+
 def vendor():
-    return VENDOR.get(CFG["encoder"], "cpu")
+    return VENDOR.get(ACTIVE["encoder"] or CFG["encoder"], "cpu")
 
 def out_codec():
     """The format new encodes are written in. AV1 only with a graphics card that encodes it (software AV1 is too slow)."""
@@ -2206,12 +2244,14 @@ def init_engine():
     WORKING_ENCODERS[:] = [e for e, _ in ENCODERS if (VENDOR[e], "hevc") in WORKING or (VENDOR[e], "h264") in WORKING]
     print("encoders that work here:", ", ".join(f"{v}/{c}" for v, c in sorted(WORKING)) or "none")
     if WORKING_ENCODERS and CFG["encoder"] not in WORKING_ENCODERS:
-        old, CFG["encoder"] = CFG["encoder"], WORKING_ENCODERS[0]
-        save_json(CONFIG_PATH, CFG)
-        log_event("", "settings", f"encoder switched from {old} to {CFG['encoder']} (not available on this PC)")
+        # Not saved: if the card is only missing for now (driver update, container started without the GPU),
+        # the next start goes back to it by itself.
+        old = CFG["encoder"]
+        ACTIVE["encoder"] = WORKING_ENCODERS[0]
+        log_event("", "settings", f"{old} isn't working right now; using {ACTIVE['encoder']} until it does")
         names = dict(ENCODERS)
-        ENCODER_NOTE["text"] = (f"{names.get(old, old)} isn't available on this PC, so Reclaimer switched to "
-                                f"{names[CFG['encoder']]}. You can change this in Settings.")
+        ENCODER_NOTE["text"] = (f"{names.get(old, old)} isn't working on this PC right now, so Reclaimer is using "
+                                f"{names[ACTIVE['encoder']]} instead. You can change this in Settings.")
         print(ENCODER_NOTE["text"])
     if "zscale" not in FILTERS and "libplacebo" not in FILTERS:
         print("WARNING: this ffmpeg has no tone-mapping filter; HDR files will fail. Install the 'full' Gyan build.")
@@ -2220,7 +2260,7 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"   # on Windows, reuse would let two programs share one port silently
     daemon_threads = True
 
-APP_VERSION = "0.9.1"                            # the release number people see; bump it for each release
+APP_VERSION = "0.9.2"                            # the release number people see; bump it for each release
 VERSION = str(int(os.path.getmtime(sys.executable if getattr(sys, "frozen", False) else __file__)))
 
 def popup(text):
@@ -2245,6 +2285,19 @@ def running_reclaimer(port):
 
 DEFAULT_PORT = 36597
 OLD_PORTS = (8765,)                               # where earlier versions ran, so a leftover copy is still found
+
+# Where the page listens. Normally only this PC; the Docker image (or RECLAIMER_LISTEN=0.0.0.0) opens it to the network,
+# and then a password (RECLAIMER_PASSWORD) is asked for. Without one, only private/home-network addresses get in.
+LISTEN_HOST = os.environ.get("RECLAIMER_LISTEN") or ("0.0.0.0" if DOCKER else "127.0.0.1")
+PASSWORD = os.environ.get("RECLAIMER_PASSWORD", "")
+
+def _private(ip):
+    import ipaddress
+    try:
+        a = ipaddress.ip_address(ip.split("%")[0])
+        return a.is_private or a.is_loopback or a.is_link_local
+    except ValueError:
+        return False
 
 def port_taken(port):
     """Instant check that something is listening, so free ports are never pinged (on Windows a ping to a
@@ -2297,7 +2350,7 @@ def open_server(first_port, no_browser):
             take_over(port, no_browser)
     for port in range(first_port, first_port + 20):
         try:
-            return Server(("127.0.0.1", port), Handler), port
+            return Server((LISTEN_HOST, port), Handler), port
         except OSError:
             print(f"port {port} is in use by another program, trying {port + 1}")
     sys.exit(f"no free port between {first_port} and {first_port + 19}; start with --port N")
@@ -3001,8 +3054,10 @@ def main():
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--no-tray", action="store_true", help="run in the terminal instead of the system tray")
     args = ap.parse_args()
+    if DOCKER:                                      # no desktop in a container: no tray, no browser
+        args.no_browser = args.no_tray = True
     if sys.stdout is None:   # started with pythonw (no console): keep messages in a log file instead
-        sys.stdout = sys.stderr = open(HERE / "reclaimer_run.log", "a", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stderr = open(DATA / "reclaimer_run.log", "a", encoding="utf-8", buffering=1)
     CFG = json.loads(json.dumps(DEFAULT_CONFIG))
     CFG.update(load_json(CONFIG_PATH, {}))
     for name, p in CFG["presets"].items():          # presets saved before descriptions existed
@@ -3033,6 +3088,9 @@ def main():
         pass
     threading.Thread(target=watch_transcodes, daemon=True).start()
     url = f"http://localhost:{port}"
+    if DOCKER:
+        print(f"Reclaimer {APP_VERSION} running on port {port} (open http://<this server>:{port}); settings in {DATA}"
+              + ("" if PASSWORD else ". No RECLAIMER_PASSWORD set: only home-network addresses can open it."))
     if not args.no_browser:
         webbrowser.open(url)
     if not args.no_tray:

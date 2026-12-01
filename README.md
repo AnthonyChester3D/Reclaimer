@@ -13,6 +13,23 @@ Grab `Reclaimer-v0.9.1-windows.zip` from the **Releases** page, unzip it into a 
 
 To build a release yourself: bump `APP_VERSION` in `reclaimer.py`, run `make_release.bat`, and attach both the zip and its `.sha256` to the GitHub release (the updater uses the checksum).
 
+## Docker (Linux servers)
+
+For a Linux box that's already your media server. With an NVIDIA card, encoding uses the GPU (NVENC; RTX 40-series cards can also make AV1).
+
+1. On the host: install the NVIDIA driver and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html). Check with `docker run --rm --gpus all ubuntu nvidia-smi`.
+2. Copy `docker-compose.yml` from this repo, then edit it: set `RECLAIMER_PASSWORD`, your time zone, and point `/path/to/media` at your media folder. If your media files belong to a normal user, uncomment `user:` with that user's ids (`id -u`, `id -g`) so Reclaimer can replace them.
+3. `docker compose up -d`, then open `http://<server>:36597`.
+4. In Settings, add your libraries under `/media/...` (the path inside the container).
+
+Notes:
+- **Settings, logs and caches** are kept in `./config` next to the compose file.
+- **Access:** the page asks for `RECLAIMER_PASSWORD`. Without one, only addresses on your home network can open it. Don't forward the port to the internet.
+- **Plex in Docker too:** Reclaimer matches files by folder names, so it's fine if Plex sees the media under a different path. For the Plex URL, use the server's LAN address (e.g. `http://192.168.1.10:32400`), not `localhost`.
+- **No GPU visible:** Reclaimer falls back to the processor for that run and says so. It goes back to the GPU by itself once the container can see it again.
+- **Updates:** `docker compose pull && docker compose up -d`. The page shows a banner when a new version is out.
+- Images are built by GitHub Actions for every release tag and published to `ghcr.io/anthonychester3d/reclaimer`.
+
 ## Setup (Windows main PC) (from source)
 
 ```

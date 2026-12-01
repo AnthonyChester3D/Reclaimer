@@ -526,7 +526,7 @@ let updHidden='';
 function renderUpdate(){const u=S.update||{},b=$('#upd');if(!u.newer||updHidden==u.latest){b.style.display='none';return}b.style.display='block';
   const k=u.latest+(u.msg||'');if(b.dataset.k==k)return;b.dataset.k=k;
   b.innerHTML=`<b>Reclaimer ${esc(u.latest)} is available</b> <span class="dim">(you have ${esc(S.appVersion)})</span>
-   ${S.frozen&&u.zip?`<button id="updGo" class="pri" ${u.busy?'disabled':''}>Update now</button>`:`<a href="${esc(u.url)}" target="_blank" style="color:var(--acc)">Download</a>`}
+   ${S.docker?`<span class="dim">Update with <code>docker compose pull &amp;&amp; docker compose up -d</code></span>`:S.frozen&&u.zip?`<button id="updGo" class="pri" ${u.busy?'disabled':''}>Update now</button>`:`<a href="${esc(u.url)}" target="_blank" style="color:var(--acc)">Download</a>`}
    <details style="display:inline-block;margin-left:8px"><summary class="dim">What's new</summary><pre style="white-space:pre-wrap;max-height:240px;overflow:auto;font-size:12px">${esc(u.notes)}</pre></details>
    <span class="warn">${esc(u.msg||'')}</span><button id="updX" style="float:right" title="hide until the next version">✕</button>`;
   $('#updX').onclick=()=>{updHidden=u.latest;renderUpdate()};
